@@ -1,0 +1,198 @@
+# hype-ollama
+
+Make [Hype](https://github.com/omacom/hype) presentations with a **local AI**: generate whole decks with an [Ollama](https://ollama.com) model, then keep editing them with an AI assistant ([opencode](https://opencode.ai)) while Hype shows the changes live. Export to PDF or PowerPoint. Everything runs on your machine.
+
+Hype is a native app for Omarchy where a presentation is a Markdown file. It has no built-in AI, but it has a CLI (`hype new / check / render / export`) and reloads the file when it changes on disk. This repo uses both.
+
+> Tested on CachyOS (Arch) with Hyprland and the fish shell, an AMD RX 6900 XT (16 GB) and Ollama with `qwen4:35b-a3b-q4_K_M`.
+
+## What's inside
+
+| File | Purpose |
+| --- | --- |
+| `make_deck.py` | Asks Ollama to write a deck, validates it with `hype check`, feeds errors back until clean, optionally exports PDF/PPTX |
+| `setup.sh` | Installs Hype, the 100-themes pack, a 16k-context Ollama model variant, the opencode config and the Hype agent skill |
+| `slide_assist.py` | Optional "help me write" hotkey: rewrites selected slide text via the clipboard (Wayland) |
+
+## Requirements
+
+- Linux (Arch / CachyOS tested)
+- Build tools for Hype: C++17 compiler, CMake, Qt 6.9+, FFmpeg, GNU source-highlight (see the [Hype README](https://github.com/omacom/hype))
+- [Ollama](https://ollama.com) with a model pulled, e.g. `ollama pull qwen4:35b-a3b-q4_K_M`
+- Python 3 (standard library only)
+- Optional: [opencode](https://opencode.ai) for interactive editing; `wl-clipboard`, `wofi`, `libnotify` for `slide_assist.py`
+
+## Quick start
+
+```sh
+git clone https://github.com/sharicov/hype-ollama.git
+cd hype-ollama
+bash setup.sh          # works from fish too
+```
+
+`setup.sh` is safe to re-run. It will:
+
+1. Clone and build Hype in `~/hype` and symlink `~/.local/bin/hype`
+2. Install the [100-themes](https://github.com/bjarneo/100-themes) pack
+3. Create a 16k-context variant of your model (`qwen4-16k`)
+4. Write `~/.config/opencode/opencode.json` (it never overwrites an existing one, it prints the snippet instead)
+5. Run `hype skill install` so coding agents know the Hype format
+
+Settings can be overridden with environment variables, for example:
+
+```sh
+BASE_MODEL=qwen3.5:9b VARIANT=qwen3.5-9b-16k INSTALL_DEV=1 bash setup.sh
+```
+
+If `hype` is not found afterwards, add `~/.local/bin` to your PATH (fish: `fish_add_path ~/.local/bin`).
+
+### Manual install
+
+```sh
+git clone https://github.com/omacom/hype.git ~/hype
+cd ~/hype && ./bin/build
+./bin/install-dev                      # optional launcher entry
+mkdir -p ~/.local/bin
+ln -sf ~/hype/build/hype ~/.local/bin/hype
+
+git clone --depth 1 https://github.com/bjarneo/100-themes ~/.local/share/100-themes
+cd ~/.local/share/100-themes && ./install.sh --all
+hype themes | head
+```
+
+## Generate a deck
+
+```sh
+python3 make_deck.py "10 slides on how Ollama works, for beginners" ~/talks/ollama/presentation.md --pdf
+```
+
+Keep the editor open beside it and the slides appear live as the file is rewritten:
+
+```sh
+hype open ~/talks/ollama/presentation.md &
+```
+
+Options:
+
+```text
+--pdf / --pptx        export next to the Markdown file
+--theme NAME          theme for a new file (see `hype themes`)
+--model NAME          Ollama model (default qwen4-16k, or $OLLAMA_MODEL)
+--ctx N               context length (default 16384)
+--fixes N             max fix-up rounds after `hype check` (default 4)
+```
+
+More examples:
+
+```sh
+python3 make_deck.py "8 slides on neural networks" ~/talks/ml/presentation.md --theme tokyo-night
+hype render ~/talks/ml/presentation.md -o ~/talks/ml/slides/    # one PNG per slide
+hype export ~/talks/ml/presentation.md ~/talks/ml/talk.pptx     # PowerPoint
+libreoffice ~/talks/ml/talk.pptx                                # open the result
+```
+
+If the file already exists, the script edits it instead of starting over, so you can run it again with a new instruction such as "shorten every slide".
+
+## Edit with AI while you work (opencode)
+
+Hype reloads the file when something else changes it, and **Ctrl+Z** undoes such a change. So an agent that edits the Markdown behaves like an assistant in Google Slides.
+
+```sh
+cd ~/talks/ollama
+hype open presentation.md &
+opencode            # then /models and pick the local Qwen4 (16k) model
+```
+
+Try prompts like:
+
+- "make slide 4 shorter"
+- "add a slide about GPUs after slide 6"
+- "translate the deck to Hebrew"
+- "change slide 4 design, then run `hype check`"
+
+Pause typing for a second before the agent writes, so Hype's autosave runs. Hype does not overwrite your unsaved edits.
+
+**Check the model name next to "Build" before sending.** opencode also offers hosted models. Pick your local Ollama model if you want everything to stay on your machine.
+
+### Context length matters
+
+Ollama defaults to a 4096-token context, and an agent prompt (system prompt + Hype skill + your file) needs more. The error `the prompt is longer than the context length` means the model is still at the default. The OpenAI-compatible `/v1` endpoint that opencode uses cannot request a larger context per call, so bake it into a model variant (this is what `setup.sh` does):
+
+```sh
+printf 'FROM qwen4:35b-a3b-q4_K_M\nPARAMETER num_ctx 16384\n' > Modelfile.qwen4
+ollama create qwen4-16k -f Modelfile.qwen4
+```
+
+Verify with `ollama ps`: the `CONTEXT` column should show `16384` and the name should be `qwen4-16k`.
+
+The opencode config (`~/.config/opencode/opencode.json`) should list that variant with a matching limit:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "ollama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Ollama",
+      "options": { "baseURL": "http://localhost:11434/v1" },
+      "models": {
+        "qwen4-16k": {
+          "name": "Qwen4 35B (16k)",
+          "limit": { "context": 16384, "output": 4096 }
+        },
+        "qwen3.5:9b": { "name": "Qwen3.5 9B" }
+      }
+    }
+  }
+}
+```
+
+Check it parses: `python3 -m json.tool ~/.config/opencode/opencode.json > /dev/null && echo "JSON OK"`.
+
+## Quick rewrites with a hotkey (optional)
+
+Agents depend on good tool calling, and small models can fumble file edits. `slide_assist.py` is a simpler fallback: select slide text in Hype's Markdown editor, copy it, press a hotkey, type an instruction, and paste the result.
+
+Hyprland binding:
+
+```text
+bind = SUPER ALT, A, exec, python3 ~/path/to/hype-ollama/slide_assist.py
+```
+
+It uses `qwen3.5:9b` by default (override with `OLLAMA_MODEL`). If `wofi` does not return typed text, install `zenity` and the script falls back to it.
+
+## Performance tips (16 GB GPU)
+
+- A 36 GB model on a 16 GB card runs partly on the CPU (about 46% GPU / 54% CPU here). The mixture-of-experts design (about 3B active parameters) keeps it usable, but it is slower than a model that fits in VRAM.
+- Check the split with `ollama ps`. `100% CPU` means ROCm is not in use. On Arch install the `ollama-rocm` package.
+- These settings reduce KV-cache memory. Put them in `sudo systemctl edit ollama`:
+
+  ```ini
+  [Service]
+  Environment="OLLAMA_FLASH_ATTENTION=1"
+  Environment="OLLAMA_KV_CACHE_TYPE=q8_0"
+  ```
+
+  Then `sudo systemctl restart ollama`.
+- Use a smaller 16k variant (for example `qwen3.5:9b`) for quick edits and the big model for generating whole decks.
+- The first request after idle is slow while Ollama reloads the model. `OLLAMA_KEEP_ALIVE=1h` keeps it loaded longer if you have the RAM.
+
+## Troubleshooting
+
+| Problem | Fix |
+| --- | --- |
+| `FileNotFoundError: 'hype'` | Hype is not on PATH. Symlink `build/hype` into `~/.local/bin` or set `HYPE=/path/to/hype` |
+| `hype check` fails on missing images | The model cannot create media. Ask for "no images" in the topic |
+| Slides too wordy | Ask for "max 4 short bullets per slide". `hype check` warns when text shrinks below a readable size |
+| `prompt is longer than the context length` | Use the 16k variant (see above) and confirm with `ollama ps` |
+| opencode ignores the config | Validate the JSON and make sure model names match `ollama list` exactly |
+| fish: `Expected a string, but found a redirection` | Fish has no `<< EOF` heredocs. Use `printf '%s\n' '...' > file` or an editor |
+| Cannot reach Ollama | Start it: `ollama serve`, or `sudo systemctl start ollama` |
+
+## Credits
+
+- [Hype](https://github.com/omacom/hype) by omacom
+- [100-themes](https://github.com/bjarneo/100-themes) by bjarneo
+- [Ollama](https://ollama.com) and [opencode](https://opencode.ai)
+
+This repo only contains glue scripts and docs; see each project for its own license. Add a license of your choice for this repository (for example MIT).

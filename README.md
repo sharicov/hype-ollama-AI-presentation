@@ -1,4 +1,4 @@
-# hype-ollama
+# Hype + Ollama: AI presentations
 
 Make [Hype](https://github.com/omacom/hype) presentations with a **local AI**: generate whole decks with an [Ollama](https://ollama.com) model, convert existing Google Slides / PowerPoint decks into Hype Markdown, then keep editing them with an AI assistant ([opencode](https://opencode.ai)) while Hype shows the changes live. Export to PDF or PowerPoint. Everything runs on your machine.
 
@@ -26,8 +26,8 @@ Hype is a native app for Omarchy where a presentation is a Markdown file. It has
 ## Quick start
 
 ```sh
-git clone https://github.com/sharicov/hype-ollama.git
-cd hype-ollama
+git clone https://github.com/sharicov/hype-ollama-AI-presentation.git
+cd hype-ollama-AI-presentation
 bash setup.sh          # works from fish too
 ```
 
@@ -100,7 +100,7 @@ If the file already exists, the script edits it instead of starting over, so you
 Hype cannot import `.pptx`, and its own PowerPoint export is image-only, so conversion is one-way: **Google Slides → .pptx → Hype Markdown → AI edits**.
 
 1. In Google Slides: **File → Download → Microsoft PowerPoint (.pptx)**.
-2. Convert with the venv that `setup.sh` created (fish: `source ~/.venvs/hype-tools/bin/activate.fish`, or call the venv's Python directly):
+2. Convert with the venv that `setup.sh` created. Run this from the repo folder (`cd hype-ollama-AI-presentation`), or give the full path to `pptx_to_hype.py`. In fish you can activate the venv with `source ~/.venvs/hype-tools/bin/activate.fish`, or call the venv's Python directly as below:
 
    ```sh
    # preview one slide first (prints to the screen, writes nothing)
@@ -196,7 +196,7 @@ Agents depend on good tool calling, and small models can fumble file edits. `sli
 Hyprland binding:
 
 ```text
-bind = SUPER ALT, A, exec, python3 ~/path/to/hype-ollama/slide_assist.py
+bind = SUPER ALT, A, exec, python3 ~/hype-ollama-AI-presentation/slide_assist.py
 ```
 
 It uses `qwen3.5:9b` by default (override with `OLLAMA_MODEL`). If `wofi` does not return typed text, install `zenity` and the script falls back to it.

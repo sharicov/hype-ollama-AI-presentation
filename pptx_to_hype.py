@@ -14,6 +14,13 @@ logos) is NOT preserved. This script keeps the *content*:
 Usage:
   pptx_to_hype.py deck.pptx talk/presentation.md [--theme NAME]
                   [--columns split|stack] [--keep-images] [--min-image 0.30]
+  pptx_to_hype.py deck.pptx --dump [--only N]      # print raw shapes (debugging)
+  pptx_to_hype.py deck.pptx out.md --ai [--only N] # local model restructures each slide
+                  [--model qwen4-16k] [--ctx 16384] [--url http://localhost:11434]
+
+--ai is recommended for design-heavy decks (cards, stat tiles, columns): the
+script extracts text with position hints and an Ollama model decides what is a
+heading, a card or a stat. Always review the result: check numbers and names.
 
 Needs: pip install python-pptx   (use a venv, see README)
 """
@@ -22,7 +29,10 @@ import hashlib
 import re
 import shutil
 import subprocess
+import json
 import sys
+import urllib.error
+import urllib.request
 from collections import Counter
 from pathlib import Path
 
@@ -244,22 +254,154 @@ def convert_slide(slide, n, slide_w, slide_h, repeated, args, img_dir):
     return slides
 
 
+# ---------- debugging ------------------------------------------------------------------
+def dump(prs, only):
+    sw, sh = prs.slide_width, prs.slide_height
+    for n, sl in enumerate(prs.slides, 1):
+        if only and n != only:
+            continue
+        print(f"\n=== slide {n} ===")
+        for s in walk(sl.shapes):
+            l, t, rr, bb = box(s)
+            fonts = set()
+            txt = ""
+            if s.has_text_frame:
+                fonts = {r.font.name for p in s.text_frame.paragraphs for r in p.runs if r.font.name}
+                txt = s.text_frame.text[:70].replace("\n", " / ").replace("\x0b", " ")
+            print(f"{str(s.shape_type):24} x={l*100//sw:3}% y={t*100//sh:3}% "
+                  f"w={(rr-l)*100//sw:3}% h={(bb-t)*100//sh:3}% fonts={sorted(fonts)} {txt!r}")
+
+
+# ---------- AI mode ----------------------------------------------------------------------
+SYSTEM = """You convert ONE slide of a PowerPoint export into slides for Hype, a Markdown presentation app.
+
+Rules:
+- Output ONLY Markdown. Separate slides with a line containing only --- (blank line before and after).
+- A Hype slide has one short `# headline`, then at most 5 short bullets (`- `) or 1-2 short lines. Bold labels like **Label:** are fine.
+- The input lists the slide's text boxes with their position (x, y, width as % of the slide). Boxes with similar x form one column or card; a card usually starts with its title box. If the source holds 2+ cards/columns, or more than about 6 lines, SPLIT it into several slides, one per card/column.
+- A big-number tile (for example "100x" with the label "PERFORMANCE") is a stat: show it as `# 100x` with the label on the next line, or merge it into the nearby bullets. Never let a stat tile become the headline of unrelated cards.
+- Keep every number, name, date and claim exactly as written. Do not invent facts. Drop words that are only icon names (handshake, verified, flag, ...).
+- If the source slide has a title that you do not use as a headline, keep it as a short <!-- comment --> on the first slide. Keep speaker notes as a <!-- comment --> too.
+- No code fences, no explanations."""
+
+
+def raw_lines(shape):
+    """Like block_lines, but a fully bold paragraph stays a plain bold line (a card title)."""
+    lines = []
+    for p in shape.text_frame.paragraphs:
+        text, labelled = para_md(p)
+        if not text:
+            continue
+        if p.level > 0:
+            lines.append("  " * (p.level - 1) + "  - " + text)
+        elif labelled and not re.fullmatch(r"\*\*[^*]+\*\*", text):
+            lines.append("- " + text)
+        else:
+            lines.append(text)
+    return lines
+
+
+def raw_boxes(slide, sw, sh):
+    """Text boxes and tables in reading order: full-width header boxes first, then
+    column by column (top to bottom), each with a position hint."""
+    items = []
+    for s in walk(slide.shapes):
+        if ph_type(s) in SKIP_PH:
+            continue
+        l, t, rr, bb = box(s)
+        if getattr(s, "has_table", False) and s.has_table:
+            body = table_md(s.table)
+        elif s.has_text_frame and s.text_frame.text.strip() and not is_icon_text(s):
+            body = "\n".join(raw_lines(s))
+        else:
+            continue
+        hint = f"[x={l*100//sw}% y={t*100//sh}% w={(rr-l)*100//sw}%]"
+        items.append({"cx": (l + rr) / 2, "t": t, "l": l, "wide": (rr - l) > sw * 0.6,
+                      "text": f"{hint} {body}"})
+    wide = sorted((i for i in items if i["wide"]), key=lambda i: (i["t"], i["l"]))
+    narrow = sorted((i for i in items if not i["wide"]), key=lambda i: i["cx"])
+    cols, last = [], None
+    for i in narrow:
+        if last is None or i["cx"] - last > sw * 0.12:
+            cols.append([])
+        cols[-1].append(i)
+        last = i["cx"]
+    out = [i["text"] for i in wide]
+    for c in cols:
+        out += [i["text"] for i in sorted(c, key=lambda i: (i["t"], i["l"]))]
+    return out
+
+
+def strip_fence(text):
+    t = text.strip()
+    t = re.sub(r"^```(?:markdown|md)?\s*\n", "", t)
+    t = re.sub(r"\n```\s*$", "", t)
+    return t.strip()
+
+
+def ollama_chat(url, model, ctx, messages):
+    body = json.dumps({
+        "model": model, "messages": messages, "stream": False, "think": False,
+        "options": {"num_ctx": ctx, "temperature": 0.2},
+    }).encode()
+    req = urllib.request.Request(url.rstrip("/") + "/api/chat", body, {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=1800) as r:
+            return json.load(r)["message"]["content"]
+    except urllib.error.URLError as e:
+        sys.exit(f"Cannot reach Ollama at {url}: {e}\nIs `ollama serve` running?")
+
+
+def ai_convert(slide, n, sw, sh, args, picture):
+    boxes = raw_boxes(slide, sw, sh)
+    notes = ""
+    if slide.has_notes_slide:
+        notes = slide.notes_slide.notes_text_frame.text.strip()
+    prompt = f"Source slide {n}. Text boxes:\n\n" + "\n\n".join(boxes)
+    if notes:
+        prompt += f"\n\nSpeaker notes:\n{notes}"
+    out = strip_fence(ollama_chat(args.url, args.model, args.ctx, [
+        {"role": "system", "content": SYSTEM},
+        {"role": "user", "content": prompt},
+    ]))
+    if not out:
+        out = "\n\n".join(boxes) or "# "
+    if picture:
+        out = f"![]({picture})\n\n{out}"
+    return out
+
+
 # ---------- main ----------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("pptx")
-    ap.add_argument("output")
+    ap.add_argument("output", nargs="?", help="Markdown file to write (not needed with --dump)")
     ap.add_argument("--theme")
     ap.add_argument("--columns", choices=["split", "stack"], default="split")
     ap.add_argument("--keep-images", action="store_true", help="keep small pictures too")
     ap.add_argument("--min-image", type=float, default=0.30,
                     help="min share of the slide area a picture must cover (default 0.30)")
+    ap.add_argument("--ai", action="store_true", help="let a local Ollama model restructure each slide")
+    ap.add_argument("--model", default="qwen4-16k")
+    ap.add_argument("--ctx", type=int, default=16384)
+    ap.add_argument("--url", default="http://localhost:11434")
+    ap.add_argument("--only", type=int, help="process only this slide number and print instead of writing")
+    ap.add_argument("--dump", action="store_true", help="print the raw shapes and exit")
     args = ap.parse_args()
 
-    out = Path(args.output).expanduser()
+    prs = Presentation(args.pptx)
+    if args.dump:
+        dump(prs, args.only)
+        return
+    if not args.output and not args.only:
+        ap.error("output is required (or use --only N / --dump)")
+
+    sw, sh = prs.slide_width, prs.slide_height
+    out = Path(args.output).expanduser() if args.output else Path("/tmp/hype-preview/presentation.md")
     out.parent.mkdir(parents=True, exist_ok=True)
+
     front = ""
-    if HYPE:
+    if HYPE and not args.only:
         if not out.exists():
             cmd = [HYPE, "new", str(out), "--title", Path(args.pptx).stem]
             if args.theme:
@@ -267,9 +409,6 @@ def main():
             subprocess.run(cmd, check=True)
         m = re.match(r"\A---\n.*?\n---\n", out.read_text(), re.S)
         front = m.group(0) + "\n" if m else ""
-
-    prs = Presentation(args.pptx)
-    sw, sh = prs.slide_width, prs.slide_height
 
     # pictures that appear on several slides are logos / template art: skip them
     counts = Counter()
@@ -286,10 +425,21 @@ def main():
 
     slides = []
     for i, sl in enumerate(prs.slides, 1):
-        slides += convert_slide(sl, i, sw, sh, repeated, args, out.parent / "images")
+        if args.only and i != args.only:
+            continue
+        if args.ai:
+            print(f"slide {i}/{len(prs.slides)} ...", file=sys.stderr, flush=True)
+            _, _, _, pic = analyse(sl, sw, sh, repeated, args, out.parent / "images", i)
+            slides.append(ai_convert(sl, i, sw, sh, args, pic))
+        else:
+            slides += convert_slide(sl, i, sw, sh, repeated, args, out.parent / "images")
 
-    out.write_text(front + "\n\n---\n\n".join(slides) + "\n")
-    print(f"wrote {out}: {len(prs.slides)} source slides -> {len(slides)} Hype slides")
+    md = "\n\n---\n\n".join(slides) + "\n"
+    if args.only:
+        print(md)
+        return
+    out.write_text(front + md)
+    print(f"wrote {out}: {len(prs.slides)} source slides -> {len(slides)} chunks")
     if HYPE:
         sys.exit(subprocess.run([HYPE, "check", str(out)]).returncode)
 

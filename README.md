@@ -33,7 +33,7 @@ bash setup.sh          # works from fish too
 
 `setup.sh` is safe to re-run. It will:
 
-1. Clone and build Hype in `~/hype` and symlink `~/.local/bin/hype`
+1. Clone and build Hype in `~/hype`, symlink `~/.local/bin/hype`, and make sure `~/.local/bin` is on your PATH in new terminals (it appends one line to `~/.config/fish/config.fish`, `~/.bashrc` or `~/.zshrc` if they exist; set `NO_PATH_EDIT=1` to skip this)
 2. Install the [100-themes](https://github.com/bjarneo/100-themes) pack
 3. Create a 16k-context variant of your model (`qwen4-16k`)
 4. Write `~/.config/opencode/opencode.json` (it never overwrites an existing one, it prints the snippet instead)
@@ -46,7 +46,7 @@ Settings can be overridden with environment variables, for example:
 BASE_MODEL=qwen3.5:9b VARIANT=qwen3.5-9b-16k INSTALL_DEV=1 VENV_DIR=~/venvs/hype bash setup.sh
 ```
 
-If `hype` is not found afterwards, add `~/.local/bin` to your PATH (fish: `fish_add_path ~/.local/bin`).
+If `hype` is not found afterwards, open a new terminal. To fix the current one in fish: `fish_add_path ~/.local/bin`.
 
 ### Manual install
 
@@ -56,6 +56,11 @@ cd ~/hype && ./bin/build
 ./bin/install-dev                      # optional launcher entry
 mkdir -p ~/.local/bin
 ln -sf ~/hype/build/hype ~/.local/bin/hype
+
+# put ~/.local/bin on PATH (fish)
+fish_add_path ~/.local/bin                              # this terminal
+echo 'fish_add_path -g ~/.local/bin' >> ~/.config/fish/config.fish   # every new terminal
+# bash/zsh: echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
 
 git clone --depth 1 https://github.com/bjarneo/100-themes ~/.local/share/100-themes
 cd ~/.local/share/100-themes && ./install.sh --all
@@ -222,6 +227,7 @@ It uses `qwen3.5:9b` by default (override with `OLLAMA_MODEL`). If `wofi` does n
 | Problem | Fix |
 | --- | --- |
 | `FileNotFoundError: 'hype'` | Hype is not on PATH. Symlink `build/hype` into `~/.local/bin` or set `HYPE=/path/to/hype` |
+| `fish: Unknown command: hype` (it worked before) | `~/.local/bin` dropped off PATH. Check `ls -l ~/.local/bin/hype` and `ls ~/hype/build/hype`; if both exist run `fish_add_path ~/.local/bin`, and make it permanent with `echo 'fish_add_path -g ~/.local/bin' >> ~/.config/fish/config.fish`. The `-g` form is re-applied at every shell start, so a reset of fish's saved path list cannot remove it |
 | `hype check` fails on missing images | The model cannot create media. Ask for "no images" in the topic |
 | Slides too wordy | Ask for "max 4 short bullets per slide". `hype check` warns when text shrinks below a readable size |
 | `prompt is longer than the context length` | Use the 16k variant (see above) and confirm with `ollama ps` |

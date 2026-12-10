@@ -10,6 +10,7 @@
 #   HYPE_DIR     where to clone Hype      (default ~/hype)
 #   INSTALL_DEV  set to 1 to add the "Hype (Development)" launcher entry
 #   VENV_DIR     virtualenv for pptx_to_hype.py (default ~/.venvs/hype-tools)
+#   NO_PATH_EDIT set to 1 to stop the script adding ~/.local/bin to your shell config
 set -euo pipefail
 
 BASE_MODEL="${BASE_MODEL:-qwen4:35b-a3b-q4_K_M}"
@@ -40,9 +41,23 @@ if [ "${INSTALL_DEV:-0}" = "1" ]; then
 fi
 mkdir -p "$HOME/.local/bin"
 ln -sf "$HYPE_DIR/build/hype" "$HOME/.local/bin/hype"
+
+# Make sure ~/.local/bin is on PATH in new terminals (idempotent; skip with NO_PATH_EDIT=1).
+add_line() {  # add_line FILE LINE
+  mkdir -p "$(dirname "$1")"
+  grep -qsF "$2" "$1" || { printf '%s\n' "$2" >> "$1"; echo "Added to $1: $2"; }
+}
+if [ "${NO_PATH_EDIT:-0}" != "1" ]; then
+  if command -v fish >/dev/null 2>&1; then
+    # -g re-applies the path at every fish start, so a reset of fish_user_paths cannot remove it
+    add_line "$HOME/.config/fish/config.fish" 'fish_add_path -g ~/.local/bin'
+  fi
+  [ -f "$HOME/.bashrc" ] && add_line "$HOME/.bashrc" 'export PATH="$HOME/.local/bin:$PATH"'
+  [ -f "$HOME/.zshrc" ] && add_line "$HOME/.zshrc" 'export PATH="$HOME/.local/bin:$PATH"'
+fi
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
-  *) echo "NOTE: add ~/.local/bin to PATH (fish: fish_add_path ~/.local/bin)" ;;
+  *) echo "NOTE: open a new terminal (or run: fish_add_path ~/.local/bin) so 'hype' is found" ;;
 esac
 
 # 2. Themes -------------------------------------------------------------------

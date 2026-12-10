@@ -9,6 +9,7 @@
 #   CTX          context length           (default 16384)
 #   HYPE_DIR     where to clone Hype      (default ~/hype)
 #   INSTALL_DEV  set to 1 to add the "Hype (Development)" launcher entry
+#   VENV_DIR     virtualenv for pptx_to_hype.py (default ~/.venvs/hype-tools)
 set -euo pipefail
 
 BASE_MODEL="${BASE_MODEL:-qwen4:35b-a3b-q4_K_M}"
@@ -17,6 +18,7 @@ CTX="${CTX:-16384}"
 HYPE_DIR="${HYPE_DIR:-$HOME/hype}"
 THEMES_DIR="${THEMES_DIR:-$HOME/.local/share/100-themes}"
 OPENCODE_CFG="$HOME/.config/opencode/opencode.json"
+VENV_DIR="${VENV_DIR:-$HOME/.venvs/hype-tools}"
 
 say() { printf '\n==> %s\n' "$*"; }
 need() { command -v "$1" >/dev/null 2>&1 || { echo "Missing required command: $1" >&2; exit 1; }; }
@@ -105,10 +107,26 @@ fi
 say "Hype agent skill"
 "$HOME/.local/bin/hype" skill install || echo "hype skill install failed (non-fatal)"
 
+# 6. Python environment for the PPTX converter -------------------------------------
+# Arch blocks system-wide pip installs (PEP 668), so python-pptx goes in a venv.
+say "PPTX converter environment ($VENV_DIR)"
+if [ ! -x "$VENV_DIR/bin/python" ]; then
+  python3 -m venv "$VENV_DIR"
+fi
+if "$VENV_DIR/bin/python" -c "import pptx" >/dev/null 2>&1; then
+  echo "python-pptx already installed"
+else
+  "$VENV_DIR/bin/pip" install --quiet python-pptx \
+    || echo "pip install failed. On Arch try: sudo pacman -S --needed base-devel libxml2 libxslt  (then re-run)"
+fi
+
 say "Done"
 cat <<MSG
 Generate a deck:
   python3 make_deck.py "10 slides on how Ollama works" ~/talks/ollama/presentation.md --pdf
+Convert a Google Slides / PowerPoint export (AI restructures each slide):
+  $VENV_DIR/bin/python pptx_to_hype.py ~/Downloads/talk.pptx ~/talks/talk/presentation.md --ai
+  (preview one slide first: add --only 3 ; debug the layout: --dump --only 3)
 Edit with an agent (Hype on one side, opencode on the other):
   cd ~/talks/ollama && hype open presentation.md & opencode
   (in opencode: /models, then pick the local $VARIANT model)

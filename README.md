@@ -1,6 +1,6 @@
 # hype-ollama
 
-Make [Hype](https://github.com/omacom/hype) presentations with a **local AI**: generate whole decks with an [Ollama](https://ollama.com) model, then keep editing them with an AI assistant ([opencode](https://opencode.ai)) while Hype shows the changes live. Export to PDF or PowerPoint. Everything runs on your machine.
+Make [Hype](https://github.com/omacom/hype) presentations with a **local AI**: generate whole decks with an [Ollama](https://ollama.com) model, convert existing Google Slides / PowerPoint decks into Hype Markdown, then keep editing them with an AI assistant ([opencode](https://opencode.ai)) while Hype shows the changes live. Export to PDF or PowerPoint. Everything runs on your machine.
 
 Hype is a native app for Omarchy where a presentation is a Markdown file. It has no built-in AI, but it has a CLI (`hype new / check / render / export`) and reloads the file when it changes on disk. This repo uses both.
 
@@ -11,7 +11,8 @@ Hype is a native app for Omarchy where a presentation is a Markdown file. It has
 | File | Purpose |
 | --- | --- |
 | `make_deck.py` | Asks Ollama to write a deck, validates it with `hype check`, feeds errors back until clean, optionally exports PDF/PPTX |
-| `setup.sh` | Installs Hype, the 100-themes pack, a 16k-context Ollama model variant, the opencode config and the Hype agent skill |
+| `pptx_to_hype.py` | Converts a `.pptx` (for example exported from Google Slides) into Hype Markdown, optionally letting a local model restructure each slide |
+| `setup.sh` | Installs Hype, the 100-themes pack, a 16k-context Ollama model variant, the opencode config, the Hype agent skill and a Python venv with `python-pptx` |
 | `slide_assist.py` | Optional "help me write" hotkey: rewrites selected slide text via the clipboard (Wayland) |
 
 ## Requirements
@@ -19,7 +20,7 @@ Hype is a native app for Omarchy where a presentation is a Markdown file. It has
 - Linux (Arch / CachyOS tested)
 - Build tools for Hype: C++17 compiler, CMake, Qt 6.9+, FFmpeg, GNU source-highlight (see the [Hype README](https://github.com/omacom/hype))
 - [Ollama](https://ollama.com) with a model pulled, e.g. `ollama pull qwen4:35b-a3b-q4_K_M`
-- Python 3 (standard library only)
+- Python 3. `make_deck.py` and `slide_assist.py` use only the standard library; `pptx_to_hype.py` needs `python-pptx`, which `setup.sh` installs into a venv
 - Optional: [opencode](https://opencode.ai) for interactive editing; `wl-clipboard`, `wofi`, `libnotify` for `slide_assist.py`
 
 ## Quick start
@@ -37,11 +38,12 @@ bash setup.sh          # works from fish too
 3. Create a 16k-context variant of your model (`qwen4-16k`)
 4. Write `~/.config/opencode/opencode.json` (it never overwrites an existing one, it prints the snippet instead)
 5. Run `hype skill install` so coding agents know the Hype format
+6. Create a virtualenv at `~/.venvs/hype-tools` with `python-pptx` (Arch blocks system-wide `pip install`)
 
 Settings can be overridden with environment variables, for example:
 
 ```sh
-BASE_MODEL=qwen3.5:9b VARIANT=qwen3.5-9b-16k INSTALL_DEV=1 bash setup.sh
+BASE_MODEL=qwen3.5:9b VARIANT=qwen3.5-9b-16k INSTALL_DEV=1 VENV_DIR=~/venvs/hype bash setup.sh
 ```
 
 If `hype` is not found afterwards, add `~/.local/bin` to your PATH (fish: `fish_add_path ~/.local/bin`).
@@ -92,6 +94,44 @@ libreoffice ~/talks/ml/talk.pptx                                # open the resul
 ```
 
 If the file already exists, the script edits it instead of starting over, so you can run it again with a new instruction such as "shorten every slide".
+
+## Convert an existing deck (Google Slides / PowerPoint)
+
+Hype cannot import `.pptx`, and its own PowerPoint export is image-only, so conversion is one-way: **Google Slides → .pptx → Hype Markdown → AI edits**.
+
+1. In Google Slides: **File → Download → Microsoft PowerPoint (.pptx)**.
+2. Convert with the venv that `setup.sh` created (fish: `source ~/.venvs/hype-tools/bin/activate.fish`, or call the venv's Python directly):
+
+   ```sh
+   # preview one slide first (prints to the screen, writes nothing)
+   ~/.venvs/hype-tools/bin/python pptx_to_hype.py ~/Downloads/talk.pptx --ai --only 3
+
+   # convert the whole deck
+   ~/.venvs/hype-tools/bin/python pptx_to_hype.py ~/Downloads/talk.pptx ~/talks/talk/presentation.md --ai --theme tokyo-night
+   hype open ~/talks/talk/presentation.md
+   ```
+
+3. Review the result, then keep editing with opencode or `make_deck.py` (see below).
+
+Modes:
+
+| Option | What it does |
+| --- | --- |
+| `--ai` | **Recommended for designed decks** (cards, columns, stat tiles). Text is extracted with position hints and a local Ollama model decides what is a heading, a card or a stat, splitting dense slides. One model call per slide, so it takes a few minutes for a long deck |
+| *(no `--ai`)* | Fast rule-based conversion. Multi-column slides are split into one slide per column (`--columns split`, default) or kept together (`--columns stack`) |
+| `--only N` | Process only slide N and print the Markdown instead of writing a file |
+| `--dump` | Print every shape (type, position, font, text) of the deck. Use it to debug a slide that converts badly |
+| `--model`, `--ctx`, `--url` | Model (default `qwen4-16k`), context length and Ollama URL for `--ai` |
+| `--keep-images`, `--min-image` | Picture filtering (see below) |
+
+What gets converted and what does not:
+
+- **Kept:** titles, text, bold labels, bullets, tables, speaker notes (as `<!-- comments -->`).
+- **Skipped:** logos and template art (pictures repeated across slides, or covering less than 30% of the slide), and icon-font text such as `handshake` or `verified`.
+- **Lost:** colors, fonts, cards, stat tiles, shapes and charts. Hype is text-first with one picture or video per slide, so re-add visuals with the **Media** button.
+- **Check the output.** A model can change or drop a number or name. Compare figures and names against the original, especially for business decks.
+
+If you need to keep the original design, do not convert. Keep editing the `.pptx` directly or stay in Google Slides.
 
 ## Edit with AI while you work (opencode)
 
@@ -188,6 +228,10 @@ It uses `qwen3.5:9b` by default (override with `OLLAMA_MODEL`). If `wofi` does n
 | opencode ignores the config | Validate the JSON and make sure model names match `ollama list` exactly |
 | fish: `Expected a string, but found a redirection` | Fish has no `<< EOF` heredocs. Use `printf '%s\n' '...' > file` or an editor |
 | Cannot reach Ollama | Start it: `ollama serve`, or `sudo systemctl start ollama` |
+| `externally-managed-environment` on `pip install` | Arch blocks system-wide pip. Use the venv from `setup.sh` (`python3 -m venv ~/.venvs/hype-tools`, then `~/.venvs/hype-tools/bin/pip install python-pptx`) |
+| `activate: not a fish script` | In fish use `source ~/.venvs/hype-tools/bin/activate.fish`, or call `~/.venvs/hype-tools/bin/python` directly |
+| `pip install python-pptx` fails building `lxml` | `sudo pacman -S --needed base-devel libxml2 libxslt`, then retry |
+| Converted slides are one big block, or a logo fills the background | Use `--ai`. For a stubborn slide run `--dump --only N` and check which shapes are in it |
 
 ## Credits
 
